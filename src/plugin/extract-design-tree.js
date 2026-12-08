@@ -1,82 +1,8 @@
-// ─── READ HELPERS ─────────────────────────────────────────────────────────────
+// ─── EXTRACT DESIGN TREE ───
+// extractDesignTree and extractTokens.
+// Split out of read-helpers.js; concatenated into one scope by
+// scripts/build-plugin.js, so these files share globals and do not import.
 
-// Detect if a node is likely an icon (small vector/group/instance)
-function isLikelyIcon(node) {
-  if (!node || !("width" in node)) return false;
-  var w = node.width, h = node.height;
-  // Icons are typically small (8-64px) and roughly square
-  if (w < 8 || w > 80 || h < 8 || h > 80) return false;
-  var ratio = Math.max(w, h) / Math.min(w, h);
-  if (ratio > 1.5) return false;
-  var iconTypes = ["VECTOR", "BOOLEAN_OPERATION", "STAR", "POLYGON", "LINE"];
-  if (iconTypes.indexOf(node.type) !== -1) return true;
-  // Small instance or group with only vectors inside
-  if (node.type === "INSTANCE" || node.type === "GROUP" || node.type === "FRAME") {
-    if (!node.children || node.children.length === 0) return false;
-    if (node.children.length > 10) return false;
-    var allVectors = true;
-    for (var i = 0; i < node.children.length; i++) {
-      var ct = node.children[i].type;
-      if (iconTypes.indexOf(ct) === -1 && ct !== "GROUP" && ct !== "FRAME" && ct !== "BOOLEAN_OPERATION") {
-        allVectors = false; break;
-      }
-    }
-    return allVectors;
-  }
-  return false;
-}
-
-// Check if node has image fill
-function hasImageFill(node) {
-  try {
-    if (!node.fills || !node.fills.length) return false;
-    for (var i = 0; i < node.fills.length; i++) {
-      if (node.fills[i].type === "IMAGE" && node.fills[i].visible !== false) return true;
-    }
-  } catch(e) {}
-  return false;
-}
-
-// Collect all text content from a subtree (for truncated nodes summary)
-function collectTextContent(node, maxItems) {
-  if (!maxItems) maxItems = 10;
-  var texts = [];
-  function walk(n) {
-    if (!n || typeof n !== "object") return;
-    if (texts.length >= maxItems) return;
-    if (n.type === "TEXT") {
-      var t = n.characters;
-      if (t && t.trim()) texts.push(t.trim().substring(0, 60));
-    }
-    if ("children" in n && Array.isArray(n.children)) {
-      for (var i = 0; i < n.children.length; i++) walk(n.children[i]);
-    }
-  }
-  walk(node);
-  return texts;
-}
-
-// Collect icon names from a subtree
-function collectIconNames(node, maxItems) {
-  if (!maxItems) maxItems = 10;
-  var icons = [];
-  function walk(n) {
-    if (!n || typeof n !== "object") return;
-    if (icons.length >= maxItems) return;
-    if (isLikelyIcon(n)) icons.push(n.name);
-    if ("children" in n && Array.isArray(n.children)) {
-      for (var i = 0; i < n.children.length; i++) walk(n.children[i]);
-    }
-  }
-  walk(node);
-  return icons;
-}
-
-// Detail levels: "minimal" | "compact" | "full"
-// minimal: id, name, type, position, size, childCount — ~5% token cost
-// compact: + fill, stroke, cornerRadius, layout, text content — ~30% token cost
-// full:    + effects, segments, gradient details, boundVariables, inline SVG — 100% token cost
-// filterInvisible: true (default) = skip nodes with visible:false | false = include all nodes
 function extractDesignTree(node, depth, maxDepth, detailLevel, filterInvisible) {
   if (!node || typeof node !== "object") return null;
   if (depth === undefined) depth = 0;
@@ -161,6 +87,13 @@ function extractDesignTree(node, depth, maxDepth, detailLevel, filterInvisible) 
         info.stroke = rgbToHex(strokes[0].color);
         if (node.strokeWeight) info.strokeWeight = node.strokeWeight;
         if (node.strokeAlign) info.strokeAlign = node.strokeAlign;
+        // PR #17 added dashPattern to get_node_detail, get_css and
+        // get_design_context but not here, so get_design and scan_design still
+        // reported a dashed border as if it were solid. Empty means solid and
+        // is omitted rather than reported as [].
+        if (node.dashPattern && node.dashPattern.length) {
+          info.dashPattern = Array.prototype.slice.call(node.dashPattern);
+        }
       } else {
         info.strokes = strokes.map(function(s) {
           var sd = { type: s.type };
@@ -238,105 +171,37 @@ function extractDesignTree(node, depth, maxDepth, detailLevel, filterInvisible) 
 
   // ── TEXT node — comprehensive extraction ──
   if (node.type === "TEXT") {
-    try {
-      info.content = node.characters;
-      info.fill = getFillHex(node);
-      // figma.mixed is a Symbol, not an exception from the getter. Normalize it
-      // before token formatting and preserve actual style runs for full reads.
-      info.fontSize = typeof node.fontSize === "symbol" ? "mixed" : node.fontSize;
-      info.fontFamily = typeof node.fontName === "symbol" ? "mixed" : (node.fontName ? node.fontName.family : null);
-      info.fontWeight = typeof node.fontName === "symbol" ? "mixed" : (node.fontName ? node.fontName.style : null);
-      if (typeof node.lineHeight === "symbol") info.lineHeight = "mixed";
-      else if (node.lineHeight) {
-        if (node.lineHeight.unit === "AUTO") info.lineHeight = "auto";
-        else if (node.lineHeight.unit === "PERCENT") info.lineHeight = Math.round(node.lineHeight.value) + "%";
-        else info.lineHeight = node.lineHeight.value;
-      }
-      if (typeof node.letterSpacing === "symbol") info.letterSpacing = "mixed";
-      else if (node.letterSpacing && node.letterSpacing.value !== 0) info.letterSpacing = node.letterSpacing.value;
-      info.textAlign = node.textAlignHorizontal;
-      if (node.textAlignVertical && node.textAlignVertical !== "TOP") info.textAlignVertical = node.textAlignVertical;
-      if (node.textDecoration && node.textDecoration !== "NONE") info.textDecoration = node.textDecoration;
-      if (node.textTruncation && node.textTruncation !== "DISABLED") info.textTruncation = node.textTruncation;
-      if (node.textAutoResize) info.textAutoResize = node.textAutoResize;
-      var mixedFields = [node.fontName, node.fontSize, node.fills, node.lineHeight, node.letterSpacing, node.textDecoration];
-      if (mixedFields.some(function(value) { return typeof value === "symbol"; })) {
-        info.mixedStyles = true;
-        if (isFull && typeof node.getStyledTextSegments === "function" && node.characters.length) {
-          info.segments = node.getStyledTextSegments(["fontName", "fontSize", "fills"]).map(function(segment) {
-            var result = { text: segment.characters, fontFamily: segment.fontName.family, fontWeight: segment.fontName.style, fontSize: segment.fontSize };
-            if (segment.fills && segment.fills[0] && segment.fills[0].type === "SOLID") result.fill = rgbToHex(segment.fills[0].color);
-            return result;
-          });
-        }
-      }
-    } catch(e) {
-      // Mixed text styles — extract per-segment with style runs
-      try {
-        info.content = node.characters;
-        info.fill = getFillHex(node);
-        info.textAlign = node.textAlignHorizontal;
-        info.mixedStyles = true;
-
-        // Extract style segments
-        if (node.characters.length > 0) {
-          var segments = [];
-          var text = node.characters;
-          var segStart = 0;
-
-          for (var si = 0; si <= text.length; si++) {
-            if (si === text.length || si > segStart) {
-              // Check if style changed at this position
-              var changed = (si === text.length);
-              if (!changed && si > 0) {
-                try {
-                  var prevFont = node.getRangeFontName(si - 1, si);
-                  var curFont = node.getRangeFontName(si, si + 1);
-                  var prevSize = node.getRangeFontSize(si - 1, si);
-                  var curSize = node.getRangeFontSize(si, si + 1);
-                  if (prevFont.family !== curFont.family || prevFont.style !== curFont.style || prevSize !== curSize) changed = true;
-                  // Check fill change
-                  try {
-                    var prevFills = node.getRangeFills(si - 1, si);
-                    var curFills = node.getRangeFills(si, si + 1);
-                    if (prevFills[0] && curFills[0] && prevFills[0].type === "SOLID" && curFills[0].type === "SOLID") {
-                      if (rgbToHex(prevFills[0].color) !== rgbToHex(curFills[0].color)) changed = true;
-                    }
-                  } catch(e4) {}
-                } catch(e5) {}
-              }
-
-              if (changed && segStart < si) {
-                var seg = { text: text.substring(segStart, si) };
-                try {
-                  var sFont = node.getRangeFontName(segStart, segStart + 1);
-                  seg.fontFamily = sFont.family;
-                  seg.fontWeight = sFont.style;
-                  seg.fontSize = node.getRangeFontSize(segStart, segStart + 1);
-                  var sFills = node.getRangeFills(segStart, segStart + 1);
-                  if (sFills && sFills[0] && sFills[0].type === "SOLID") seg.fill = rgbToHex(sFills[0].color);
-                } catch(e6) {}
-                segments.push(seg);
-                segStart = si;
-              }
-            }
-          }
-
-          if (segments.length > 1) {
-            info.segments = segments;
-            // Use first segment as representative
-            info.fontFamily = segments[0].fontFamily;
-            info.fontWeight = segments[0].fontWeight;
-            info.fontSize = segments[0].fontSize;
-            info.fill = segments[0].fill;
-          } else if (segments.length === 1) {
-            info.fontFamily = segments[0].fontFamily;
-            info.fontWeight = segments[0].fontWeight;
-            info.fontSize = segments[0].fontSize;
-            info.fill = segments[0].fill;
-          }
-        }
-      } catch(e2) { info.content = node.characters || ""; }
+    // This used to be a try block whose catch did per-segment recovery for
+    // "mixed text styles". Reading a mixed property returns the figma.mixed
+    // Symbol rather than throwing, so that catch could never fire and the
+    // segments/mixedStyles output documented in api-docs was never emitted.
+    // readTextProps resolves the mixed values up front; readTextSegments
+    // supplies the per-run detail when there genuinely is more than one run.
+    var rhTp = readTextProps(node);
+    info.content = rhTp.content;
+    info.fill = getFillHex(node);
+    info.fontSize = rhTp.fontSize;
+    info.fontFamily = rhTp.fontFamily;
+    info.fontWeight = rhTp.fontWeight;
+    var rhLh = formatLineHeight(rhTp.lineHeight, "auto");
+    if (rhLh !== null) info.lineHeight = rhTp.lineHeight.unit === "PIXELS" ? rhTp.lineHeight.value : rhLh;
+    if (!rhTp.letterSpacing.mixed && rhTp.letterSpacing.value) info.letterSpacing = rhTp.letterSpacing.value;
+    info.textAlign = node.textAlignHorizontal;
+    if (node.textAlignVertical && node.textAlignVertical !== "TOP") info.textAlignVertical = node.textAlignVertical;
+    if (node.textDecoration && node.textDecoration !== "NONE") info.textDecoration = node.textDecoration;
+    if (node.textTruncation && node.textTruncation !== "DISABLED") info.textTruncation = node.textTruncation;
+    if (node.textAutoResize) info.textAutoResize = node.textAutoResize;
+    // Keep the fork's boolean and segment text keys for existing design exports.
+    // The per-property flags let newer consumers inspect individual mixed values.
+    if (rhTp.anyMixed || typeof node.fills === "symbol" || typeof node.textDecoration === "symbol") {
+      info.mixedStyles = true;
+      info.mixedFields = rhTp.mixed;
+      if (rhTp.mixed.fontSize) info.fontSize = "mixed";
+      if (rhTp.mixed.lineHeight) info.lineHeight = "mixed";
+      if (rhTp.mixed.letterSpacing) info.letterSpacing = "mixed";
+      if (rhTp.mixed.font) info.mixedFonts = true;
+      var rhSegs = readTextSegments(node);
+      if (rhSegs) info.segments = rhSegs.map(function(segment) { return Object.assign({ text: segment.characters }, segment); });
     }
   }
 

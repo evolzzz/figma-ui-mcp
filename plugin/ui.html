@@ -372,7 +372,7 @@
       // Informational messages are not operation responses. In particular,
       // auto-layout warnings have no request ID and must not count as failures.
       if (msg.type === "log") {
-        if (typeof msg.message === "string") log(msg.message, "info");
+        if (typeof msg.message === "string") log(msg.message, msg.level === "error" ? "err" : "info");
         return;
       }
       if (typeof msg.id !== "string" || typeof msg.success !== "boolean" || !responseBridges.has(msg.id)) return;

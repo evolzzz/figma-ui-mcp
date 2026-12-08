@@ -10,6 +10,10 @@
  * - BUG-14: figma.getCurrentPage in sandbox
  */
 import { readFileSync } from "fs";
+import { pluginSource, serverSource } from "./lib/load-plugin.mjs";
+
+// Semver-ish compare for the >= version assertions below.
+import { meetsStableFloor } from "./lib/version-floor.mjs";
 
 let passed = 0, failed = 0;
 const errs = [];
@@ -18,9 +22,9 @@ function assert(label, cond, detail = "") {
   else { const m = `  ✗ ${label}${detail ? " — " + detail : ""}`; console.error(m); errs.push(m); failed++; }
 }
 
-const write   = readFileSync(new URL("../src/plugin/handlers-write.js", import.meta.url), "utf-8");
+const write   = pluginSource();
 const writeOps= readFileSync(new URL("../src/plugin/handlers-write-ops.js", import.meta.url), "utf-8");
-const executor= readFileSync(new URL("../server/code-executor.js", import.meta.url), "utf-8");
+const executor= serverSource();
 const built   = readFileSync(new URL("../plugin/code.js", import.meta.url), "utf-8");
 const pkg     = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf-8"));
 const index   = readFileSync(new URL("../server/index.js", import.meta.url), "utf-8");
@@ -84,8 +88,13 @@ console.log("\n── BUG-12/13/14: sandbox proxy APIs ──");
 // ── version bump ─────────────────────────────────────────────────────────────
 console.log("\n── version ──");
 {
-  assert("package.json version is 2.5.10", pkg.version === "2.5.10");
-  assert("server/index.js version is 2.5.10", index.includes('"2.5.10"'));
+  // Was pinned to exactly 2.5.10, which fails on every release. These features
+  // landed in 2.5.10, so the check is that the release is not older than that.
+  assert("package.json version >= 2.5.10", meetsStableFloor(pkg.version, "2.5.10"));
+  // server/index.js now derives its version from package.json rather than
+  // carrying a literal, so assert that wiring instead of a version string.
+  assert("server/index.js derives version from package.json",
+    index.includes("package.json") && index.includes("VERSION"));
 }
 
 // ── regression: prior fixes still present ────────────────────────────────────

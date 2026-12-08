@@ -1,22 +1,116 @@
 # Changelog
 
-## [Unreleased]
+## [2.5.30] — 2026-10-26
 
 ### Fixed
-- Separate plugin log/control messages from operation responses so auto-layout warnings do not increment the error counter or send responses with an undefined request ID.
-- Resolve variant component properties through their component set, reject ambiguous bare property names, and explain why variant dimensions cannot be deleted through the ordinary property API.
-- Load all required fonts before text layout edits, preserve mixed font runs on content-only updates, and read mixed text styles without converting Figma's Symbol sentinel into a token string.
-- Implement the documented `setScrollBehavior` operation, including the `BOTH` alias, and validate instance parents before creating nodes. Failed instantiation removes only the newly created instance.
-- Keep one polling owner across reconnects, use a request-scoped 12-second deadline for all 8-second long polls, and leave healthy polls running when a tab becomes visible.
-- Deliver already-received commands once and return their results to the originating bridge after a port switch.
-- Bind the bridge to the same IPv4 loopback address used by health checks and proxy requests. Preserve occupied ports, reject bind failures, and reuse responsive bridges even when their plugin is temporarily disconnected.
-- Release listeners, long polls, pending operations, and timeout indexes at session shutdown. Proxy sessions can acquire a new bridge after the shared owner exits; concurrent connection attempts are coalesced and operations are never automatically replayed.
-- Preserve explicit document session IDs through the HTTP proxy.
-- Apply auto-layout updates to components and instances, and honor explicit text sizing, constraints, positioning, stroke weight, and description updates.
-- Implement the documented `setReactions`, `getReactions`, and `removeReactions` handlers, including `NAVIGATE` shorthand and native reaction payloads.
 
-### Tests
-- `npm run build:plugin && npm run test:regressions` runs deterministic polling tests, isolated HTTP/MCP lifecycle tests, and bundled plugin handler tests without a live Figma document.
+**Dashed borders were read back as solid** (`src/plugin/handlers-node-detail.js`, `handlers-css.js`, `handlers-design-context.js`, `extract-design-tree.js`)
+- `get_node_detail` returned every stroke property except the one that says a border is dashed, and `get_css` hardcoded `solid` for all of them — stating as fact something the reader never looked at. An agent reading faithfully rendered a dashed affordance as a solid one, with colour, weight, radius and size all agreeing with the wrong answer.
+- The write side has forwarded `dashPattern` since BUG-17, so a border drawn through this bridge could not be read back as it was drawn.
+- `get_node_detail` and `get_design_context` now report `dashPattern` when non-empty; `get_css` emits `dashed` plus a comment carrying the numbers, since CSS has no single property for Figma's dash/gap array. An empty array means solid and is omitted rather than reported as `[]`.
+- Thanks to [@wamynobe](https://github.com/wamynobe) (PR #17) for finding this and fixing the first three read paths. `extract-design-tree.js` — behind `get_design` and `scan_design` — had the same omission and is fixed here too, so all four read paths now agree.
+- `scripts/test-dash-pattern.mjs` covers the round trip: dashed reported, solid omitted rather than sent as `[]`, a missing property not throwing, the CSS output for both cases, and the array being copied rather than aliased to Figma's live object.
+
+## [2.5.29] — 2026-10-11
+
+### Fixed
+
+**Plugin UI counted advisory messages as errors** (`plugin/ui.html`)
+- `handlers-create.js` posts a `{ type: "log" }` warning when a child is created with explicit x/y inside an auto-layout parent. `window.onmessage` only special-cased `session-info`, so that warning fell through to the operation-result path: `msg.success` was `undefined`, the error counter incremented, and the Activity log printed `✗ ? undefined` — no op id, no message. One `create` therefore produced a visible error alongside its own success line.
+- It then called `sendResponse(undefined, ...)`, and the bridge logged `settle ORPHAN response id=undefined` for each one.
+- `type: "log"` is now handled, and any message without an op id is ignored rather than treated as a failed operation.
+
+**Release workflow failed at the MCP Registry step** (`.github/workflows/release.yml`)
+- The registry verifies the npm version exists before registering it, and npm's read path needs a moment to serve a just-published version. v2.5.28 published to npm successfully and then failed the registry step with a 404 for a version npm already had. The step now waits for npm to serve the version and retries the registry publish.
+
+**`modifyVariable` could not rename a variable or edit its description** (`src/plugin/handlers-styles.js`)
+- It threw `value is required` unless a per-mode value was supplied, but `name` and `description` are variable-level, not per-mode. Renaming a token therefore needed a dummy value. It now accepts `value`, `name` or `description` in any combination, and still rejects a call that changes nothing.
+
+**`layoutAlign: "STRETCH"` silently ignored on empty auto-layout children** (`src/plugin/layout-helpers.js`)
+- A child that is itself an auto-layout frame starts at `counterAxisSizingMode: "AUTO"` (hug) before it has children, and hug wins over `STRETCH`. The child collapsed to the 100px default instead of filling the parent — so a screen built from nested auto-layout sections came out with a 196px header and 25px cards inside a 390px frame. A plain frame does not hit this, which is why it only showed up when composing real screens.
+- `applyChildLayout` now promotes the cross-axis sizing to `FILL` when `layoutAlign: "STRETCH"` is set on an auto-layout child, unless the caller gave an explicit sizing or width/height for that axis.
+- Verified on a live Figma file: the same section goes from 100px to 350px.
+
+## [2.5.28] — 2026-10-11
+
+### Added
+
+- `scripts/test-read-parity.mjs` — runs the pre-refactor `extractDesignTree` and the current one over the same mock nodes and fails if a field present in the baseline is gone. Confirms the v2.5.27 refactor dropped nothing: FRAME, RECTANGLE with a gradient and INSTANCE outputs are field-for-field identical, and the mixed-text node gains `fontFamily`, `fontWeight` and `mixedStyles` where the old code sent `{}`.
+
+### Notes
+
+No behaviour change over 2.5.27; this release carries the parity test and the version bump.
+
+## [2.5.27] — 2026-10-11
+
+### Security
+
+**Bridge was reachable from the LAN** (`server/bridge-server.js`)
+- `CONFIG.HOST` was `null`, so `listen(port, null)` bound every interface. Verified before the fix: `lsof` reported `*:38451` and `GET /health` answered on the machine's LAN address.
+- `POST /exec` forwarded `body.operation` straight into `sendOperation` with no allowlist and no authentication — the `ALL_OPS` check only guarded the MCP path — and `Access-Control-Allow-Origin` is `*`. Any host on the network, or any page open in the user's browser, could read, modify and delete their Figma document.
+- `HOST` now defaults to `127.0.0.1` (override with `FIGMA_MCP_HOST`), and `/exec` rejects operations outside `ALL_OPS`.
+
+### Added
+
+**Prototype interactions reachable from `figma_write`** (`src/plugin/handlers-write.js`, `server/code-executor.js`)
+- `setReactions` / `getReactions` / `removeReactions` handlers added to the plugin. `setReactions` accepts the shorthand the docs have always shown — `{ type: "NAVIGATE", destinationId, transition }` — and normalizes it to Figma's Action shape `{ type: "NODE", navigation: "NAVIGATE", ... }`, so the documented snippet now works as written.
+- `getReactions` was documented in `tool-definitions.js` and `api-docs.js` but missing from the `code-executor.js` allowlist, so calling it failed. Added.
+
+**Prototype flow starting points** (`src/plugin/handlers-write.js`)
+- `setPage` accepts `flowStartingPoints: [{ nodeId, name }]` and returns the page's current list, so a generated prototype can declare its entry frames instead of requiring a manual pass in Figma.
+
+**`cornerSmoothing` for iOS-style squircles** (`src/plugin/paint-and-effects.js`)
+- `cornerSmoothing` passed to `create`/`modify` is clamped to 0–1 and applied where the node supports it (0 = circular, 0.6 = iOS squircle, 1 = max).
+
+### Fixed
+
+**Server version no longer drifts from the published release** (`server/index.js`)
+- `serverInfo.version` was hardcoded to `2.5.13` while `package.json` was at `2.5.26`, so MCP clients reported a version thirteen patches stale. It is now read from `package.json` at startup — one source of truth. (The plugin's `handlers.status` already used the `{{PLUGIN_VERSION}}` build placeholder, and `server.json` is synced by CI.)
+
+**Mixed-style text: every property besides fontFamily still had the PR #16 bug** (`src/plugin/text-utils.js` and all read paths)
+- `figma.mixed` is a truthy Symbol, so `node.fontSize + "px"` throws a TypeError and `node.lineHeight.value + "px"` yields the string `"undefinedpx"`. The TypeError was the worse case: the catch around it in `get_node_detail` discarded colour, alignment and the font `readFontName` had just resolved.
+- `get_design_context` still contained the verbatim pre-#16 idiom — it was a missed call site.
+- `loadFontAsync(node.fontName)` was passed the Symbol itself in four places, and `{family: undefined}` in `modify`. New `ensureTextFontLoaded` enumerates the runs and loads each distinct font once.
+- New `readTextProps` is used by all five read paths. Scalars are `null`, never `undefined`, and a `mixed` map reports which properties actually disagree.
+
+**`segments` / `mixedStyles` never worked** (`src/plugin/extract-design-tree.js`)
+- 66 lines of per-segment recovery sat inside a `catch` labelled "mixed text styles". Reading a mixed property returns the sentinel instead of throwing, so the catch could never fire and the output documented in `figma_docs` was never emitted. Replaced with `readTextSegments`, so the documented feature works.
+
+**`setScrollBehavior` had no handler** (`src/plugin/handlers-prototype.js`)
+- It was in the executor allowlist, `tool-definitions.js`, `api-docs` and `CLAUDE.md`, but no plugin handler existed, so every call failed with "Unknown operation". Implemented, validating `overflowDirection` against NONE/HORIZONTAL/VERTICAL/BOTH.
+
+**`scan_design` section counts were always wrong** (`src/plugin/handlers-scan-design.js`)
+- `iconCount`/`imageCount` compared against `summary.icons[].parentId`, which is never set, so a section only ever counted itself. Now walks each section's subtree.
+
+**Allowlist drift** (`server/allowed-ops.js`)
+- `get_css`, `get_design_context`, `get_component_map` and `get_unmapped_components` had handlers but were missing from `READ_OPS`, so they worked via `figma_read` yet failed as `figma.get_css()` inside `figma_write`.
+- `getReactions` was missing entirely; added, and the duplicate WRITE_OPS entry dropped.
+
+**`figma.getChildren()` always returned `[]`** (`server/figma-proxy.js`)
+- It read `detail.children` from `get_node_detail`, which only ever returns `childCount`. It now asks `get_design`. The test mocked `get_node_detail` as returning a children array, which the real handler never does — that disagreement is why the bug shipped with a green suite.
+
+**`BridgeServer.stop()` hung** (`server/bridge-server.js`)
+- Parked long polls were left open, and `server.close()` waits for live connections, so shutdown never completed. Also: the `sendOperation` timeout cleared `pending` and `queue` but not `#opToSession`, permanently inflating `pendingCount`; and the `/` route reported a hardcoded version `2.4.5`.
+
+### Performance
+
+- `findNodeByIdAsync` ran `currentPage.findOne` before `getNodeByIdAsync`, so every id resolution walked the whole page tree — 40 call sites, and a 50-op `batch` paid it 50 times. Index first, scan as fallback.
+- `get_variables` awaited `getVariableByIdAsync` once per variable; now a single bulk `getLocalVariablesAsync`.
+- `search_nodes` resolves the font only when a font criterion is set (it was a `getStyledTextSegments` call per mixed node).
+- `scan_design` checks the cheap `.length < 50` guards before `hasImageFill`/`isLikelyIcon`.
+
+### Changed
+
+- Oversized files split: 11 plugin files became 37, `api-docs.js` 1752 -> 33 lines with the sections in `server/docs/*.md`, `code-executor.js` 404 -> 56 lines plus four modules. The built bundle's executable lines are byte-identical before and after, and `getDocs()` returns byte-identical text for every section.
+- Test suite decoupled from plugin file layout via `scripts/lib/load-plugin.mjs`; 13 tests previously read individual source files by name. Suite went from 23/27 to 28/28, and `test-multi-session` from 41s to 1s.
+
+**BUG-FONT-03 (HIGH): font family and weight silently absent on every text node** (`src/plugin/utils.js`, `read-helpers.js`, `handlers-read.js`, `handlers-read-detail.js`)
+- All four read paths used `node.fontName ? node.fontName.family : null`. `node.fontName` can be `figma.mixed` — a **Symbol, and therefore truthy** — so `.family` evaluates to `undefined` rather than throwing. A key set to `undefined` is dropped on serialisation, so `fontFamily` and `fontWeight` arrived **absent** rather than `null`, which a consumer cannot tell apart from "this node has no font".
+- This is not an edge case for mixed-typography nodes. On the file where it was found, `node.fontName` was the sentinel for **every text node in the document**, including a one-character node whose content is `"$"` — so `get_node_detail` returned content, size, line height, colour and alignment with no family at all, and `scan_design` reported `allFonts: []` for a 276-node frame that renders in Poppins throughout.
+- `read-helpers.js` already contained a correct per-segment recovery using `getRangeFontName`, but it sat inside a `catch` labelled "mixed text styles". Reading a mixed property returns the sentinel instead of throwing, so the catch never fired and the recovery never ran.
+- `search_nodes` was affected twice over: every result was missing `fontFamily`/`fontWeight`, and the filter evaluated `undefined !== criteria.fontFamily`, excluding every text node from any font search.
+- **Fix:** new `readFontName(node)` in `utils.js`, used by all five call sites. It tests for the Symbol explicitly, resolves the font with `getStyledTextSegments(["fontName"])` and falls back to `getRangeFontName`, returns `null` — never `undefined` — when nothing is readable, and sets `mixedFonts: true` only when the node genuinely carries more than one run.
+- Verified against the file that surfaced it: `allFonts` goes from `[]` to twelve family/weight/size combinations, and no node reports `mixedFonts`.
 
 ## [2.5.26] — 2026-05-25
 

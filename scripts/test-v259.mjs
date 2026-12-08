@@ -7,6 +7,7 @@
  * - figma_rules (server-side MCP tool)
  */
 import { readFileSync } from "fs";
+import { pluginSource } from "./lib/load-plugin.mjs";
 
 let passed = 0, failed = 0;
 const errs = [];
@@ -15,7 +16,7 @@ function assert(label, cond, detail = "") {
   else { const m = `  ✗ ${label}${detail ? " — " + detail : ""}`; console.error(m); errs.push(m); failed++; }
 }
 
-const src       = readFileSync(new URL("../src/plugin/handlers-read-detail.js", import.meta.url), "utf-8");
+const src       = pluginSource();
 const toolDefs  = readFileSync(new URL("../server/tool-definitions.js", import.meta.url), "utf-8");
 const indexSrc  = readFileSync(new URL("../server/index.js", import.meta.url), "utf-8");
 const builtPlug = readFileSync(new URL("../plugin/code.js", import.meta.url), "utf-8");
@@ -24,8 +25,11 @@ const builtPlug = readFileSync(new URL("../plugin/code.js", import.meta.url), "u
 console.log("\n── get_design_context ──");
 {
   assert("handler defined", src.includes("handlers.get_design_context = async function"));
-  assert("builds variable name map via getVariableByIdAsync",
-    src.includes("varNameMap[v.id] = v.name"));
+  // Was pinned to `varNameMap[v.id] = v.name` from the per-id
+  // getVariableByIdAsync loop. That was replaced by the bulk
+  // getLocalVariablesAsync, so assert the map is built, not how.
+  assert("builds a variable name map keyed by variable id",
+    /varNameMap\[\w+\.id\]\s*=\s*\w+\.name/.test(src));
   assert("builds style name map via getLocalPaintStylesAsync",
     src.includes("styleNameMap[s.id] = s.name"));
   assert("resolveFill uses var(--token) for bound variables",

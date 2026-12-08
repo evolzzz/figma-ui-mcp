@@ -2,17 +2,32 @@
 // Supports long polling, multi-instance sessions, and connection resilience
 import http from "node:http";
 
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+import { ALL_OPS } from "./allowed-ops.js";
+
+// From package.json so the / route cannot report a stale version.
+const VERSION = JSON.parse(
+  readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "package.json"), "utf8")
+).version;
+
 export const CONFIG = {
   PORT: parseInt(process.env.FIGMA_MCP_PORT || "38451", 10),
   PORT_RANGE: 10,
-  // Match the health/proxy destination. On systems with separate IPv4/IPv6
-  // listeners, an unspecified host can bind the same port on the wrong family.
-  HOST: "127.0.0.1",
+  // Loopback only. The bridge has no authentication and /exec drives the user's
+  // Figma document, so binding every interface would let any host on the LAN —
+  // and, with CORS "*" below, any web page the user has open — read, modify and
+  // delete their design. Override only if you know what you are exposing.
+  HOST: process.env.FIGMA_MCP_HOST || "127.0.0.1",
   OP_TIMEOUT_MS: 60_000,
   MAX_BODY_BYTES: 5_000_000,
   MAX_QUEUE: 50,
   HEALTH_TTL_MS: 120_000,    // 2 min — survives browser tab throttling (~1Hz background polls)
-  LONG_POLL_MS: 8_000,       // short for Figma iframe compat (some envs limit fetch ~10s)
+  // Short for Figma iframe compat (some envs limit fetch ~10s). Overridable so
+  // tests need not wait the full hold for each parked poll.
+  LONG_POLL_MS: parseInt(process.env.FIGMA_MCP_LONG_POLL_MS || "8000", 10),
   SESSION_EXPIRE_MS: 1_800_000, // 30 min — keep session around when user steps away briefly
 };
 
@@ -258,7 +273,7 @@ export class BridgeServer {
     if (path === "/" && req.method === "GET") {
       res.writeHead(200);
       res.end(JSON.stringify({
-        server: "figma-ui-mcp", version: "2.4.5", port: this.#actualPort,
+        server: "figma-ui-mcp", version: VERSION, port: this.#actualPort,
         pluginConnected: this.isPluginConnected(),
         sessions: this.getSessions(),
         queueLength: this.queueLength,
@@ -323,6 +338,13 @@ export class BridgeServer {
         .then(async function(body) {
           if (!self.isPluginConnected(sessionId)) {
             res.writeHead(503); res.end(JSON.stringify({ error: "Plugin not connected" })); return;
+          }
+          // /exec used to forward any operation name straight to the plugin,
+          // bypassing the allowlist that guards the MCP path.
+          if (ALL_OPS.indexOf(body.operation) === -1) {
+            res.writeHead(400);
+            res.end(JSON.stringify({ error: "Unknown operation: " + body.operation }));
+            return;
           }
           try {
             var data = await self.sendOperation(body.operation, body.params || {}, sessionId);

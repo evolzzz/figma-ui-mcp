@@ -1,5 +1,7 @@
 # figma-ui-mcp
 
+本仓库维护 Figma UI MCP 的定制版。[定制清单、官方基线与分支管理](CUSTOMIZATIONS.md)
+
 <p align="center">
   <img src="assets/logo-v6.png" alt="figma-ui-mcp — Claude Code to Figma, AI to Figma, MCP Figma Bridge" width="480" />
 </p>

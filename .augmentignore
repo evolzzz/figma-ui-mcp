@@ -1,0 +1,18 @@
+# augment-first-use-guard rules-version: 1
+# 本地配置、依赖与生成产物
+.git
+node_modules/
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.log
+*.png
+*.zip
+/plugin/code.js
+# 保留维护资料
+!docs/
+!docs/**
+!DEVELOPER.md
+!CLAUDE.md
